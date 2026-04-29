@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pip list *)",
+      "Bash(pip install *)",
+      "PowerShell(Invoke-RestMethod \"http://127.0.0.1:8002/articles/1488/highlights\")",
+      "PowerShell(Invoke-RestMethod \"http://127.0.0.1:8002/articles/1493/highlights\")",
+      "PowerShell(netstat -ano)",
+      "PowerShell(Start-Process -FilePath \"d:\\\\bigdata\\\\.venv\\\\Scripts\\\\python.exe\" -ArgumentList \"-m\",\"uvicorn\",\"main:app\",\"--host\",\"127.0.0.1\",\"--port\",\"8002\" -WorkingDirectory \"d:\\\\bigdata\\\\news-framing-project\" -RedirectStandardOutput \"d:\\\\bigdata\\\\uvicorn.log\" -RedirectStandardError \"d:\\\\bigdata\\\\uvicorn.err\" -PassThru)",
+      "PowerShell(Start-Process -FilePath \"cmd.exe\" -ArgumentList \"/c\",\"npm run dev\" -WorkingDirectory \"d:\\\\bigdata\" -PassThru)",
+      "PowerShell(Start-Process -FilePath \"cmd.exe\" -ArgumentList \"/c\",\"npm start\" -WorkingDirectory \"d:\\\\bigdata\" -PassThru)",
+      "PowerShell(d:\\\\bigdata\\\\.venv\\\\Scripts\\\\python.exe -c \"import pyspark; print\\(pyspark.__version__\\)\" 2>&1)",
+      "PowerShell(d:\\\\bigdata\\\\.venv\\\\Scripts\\\\pip.exe install pyspark 2>&1)",
+      "Bash(tasklist)",
+      "Bash(netstat -ano)",
+      "PowerShell(head -5)",
+      "PowerShell($r = Invoke-RestMethod \"http://localhost:8002/articles?limit=3\"; $r | ForEach-Object { \"$\\($_.id\\) | $\\(if\\($_.scraped_title\\){$_.scraped_title}else{$_.title}\\)\" })",
+      "PowerShell($r = Invoke-RestMethod \"http://localhost:8002/articles?limit=3&date_from=2025-01-01&date_to=2025-12-31\"; Write-Host \"Count: $\\($r.Count\\)\"; $r | ForEach-Object { \"$\\($_.published_at\\) | $\\(if\\($_.scraped_title\\){$_.scraped_title}else{$_.title}\\)\" })",
+      "PowerShell(Start-Sleep -Seconds 2; $r = Invoke-RestMethod \"http://localhost:8002/articles/2191/highlights\"; Write-Host \"Top frames:\"; $r.frame_scores | ConvertTo-Json | Select-Object -First 1; Write-Host \"Display text starts with:\"; $r.display_text.Substring\\(0, [Math]::Min\\(120, $r.display_text.Length\\)\\))",
+      "PowerShell(netstat -ano | findstr :8002 | Select-String \"LISTENING\" | ForEach-Object { \\($_ -split '\\\\s+'\\)[-1] } | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 1; cd \"d:\\\\bigdata\\\\news-framing-project\"; Start-Process -FilePath \"d:\\\\bigdata\\\\.venv\\\\Scripts\\\\uvicorn.exe\" -ArgumentList \"main:app\",\"--host\",\"0.0.0.0\",\"--port\",\"8002\",\"--reload\" -WindowStyle Hidden; Start-Sleep -Seconds 3; $d = Invoke-RestMethod \"http://localhost:8002/articles?limit=3&sort=asc\"; $d | ForEach-Object { $_.published_at })",
+      "PowerShell($d = Invoke-RestMethod \"http://localhost:8002/articles?limit=3&sort=desc\"; $d | ForEach-Object { $_.published_at })"
+    ]
+  }
+}

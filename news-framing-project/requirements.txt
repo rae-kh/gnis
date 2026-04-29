@@ -1,0 +1,51 @@
+# ── Core API & web ────────────────────────────────────────────────────────────
+fastapi==0.136.1
+uvicorn==0.46.0
+starlette==1.0.0
+python-dotenv==1.2.2
+requests==2.33.1
+httpx==0.28.1
+
+# ── Database ──────────────────────────────────────────────────────────────────
+psycopg2-binary==2.9.12
+
+# ── Data ingestion ────────────────────────────────────────────────────────────
+newspaper3k==0.2.8
+beautifulsoup4==4.14.3
+lxml==6.1.0
+lxml_html_clean==0.4.4
+feedparser==6.0.12
+
+# ── NLP ───────────────────────────────────────────────────────────────────────
+nltk==3.9.4          # includes VADER — run: python -m nltk.downloader vader_lexicon
+spacy==3.7.5         # run after install: python -m spacy download en_core_web_sm
+textblob==0.20.0     # kept for backward compat; tone_analysis.py now uses VADER
+transformers==5.6.2
+torch==2.11.0
+
+# ── Topic modelling ───────────────────────────────────────────────────────────
+gensim==4.3.3        # LDA — see project outline §4.3
+
+# ── Big Data ──────────────────────────────────────────────────────────────────
+pyspark==4.1.1
+pandas==2.3.3
+numpy==2.2.6
+
+# ── Graph analysis ────────────────────────────────────────────────────────────
+networkx==3.4.2
+
+# ── Country resolution ────────────────────────────────────────────────────────
+pycountry==24.6.1
+
+# ── Prediction ────────────────────────────────────────────────────────────────
+statsmodels==0.14.4  # ARIMA sentiment forecasting (optional, see project outline §8)
+
+# ── Scheduling ────────────────────────────────────────────────────────────────
+schedule==1.2.2
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
+pydantic==2.13.3
+pydantic_core==2.46.3
+pillow==12.2.0
+tqdm==4.67.3
+rich==15.0.0

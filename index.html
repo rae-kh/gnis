@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GNIS — Global Narrative Intelligence System</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+</head>
+<body data-theme="dark">
+<script>document.body.dataset.theme=localStorage.getItem('gnis-theme')||'dark';</script>
+
+  <!-- ── Header ──────────────────────────────────────────────────────────── -->
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="logo-wrap">
+        <span class="logo-text">GNIS</span>
+        <span class="logo-sub">Global Narrative Intelligence</span>
+      </div>
+
+      <nav class="topic-nav" id="topic-nav">
+        <button class="topic-pill active" data-topic="">All Stories</button>
+        <button class="topic-pill" data-topic="politics">Politics</button>
+        <button class="topic-pill" data-topic="security">Security</button>
+        <button class="topic-pill" data-topic="economy">Economy</button>
+        <button class="topic-pill" data-topic="human rights">Human Rights</button>
+        <button class="topic-pill" data-topic="crime">Crime</button>
+      </nav>
+
+      <div class="header-right">
+        <div id="live-badge" class="live-badge">&#9679; LIVE</div>
+        <div class="header-stat"><span id="stat-count">—</span> stories</div>
+        <div class="header-stat"><span id="stat-countries">—</span> countries</div>
+        <button class="theme-toggle" id="theme-toggle" title="Toggle dark/light mode">
+          <span id="theme-icon">☀</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ── Map section ─────────────────────────────────────────────────────── -->
+  <section class="map-section">
+    <div id="map" class="map"></div>
+
+    <!-- legend overlay -->
+    <div class="map-legend">
+      <div class="legend-item"><span class="legend-dot pos"></span>Cooperative</div>
+      <div class="legend-item"><span class="legend-dot neg"></span>Conflictual</div>
+      <div class="legend-item"><span class="legend-dot neu"></span>Neutral</div>
+      <div class="legend-note">Bubble size = coverage volume</div>
+    </div>
+
+    <!-- active filter badge shown on map -->
+    <div class="map-filter-badge" id="map-filter-badge" style="display:none">
+      <span id="map-filter-label"></span>
+      <button id="map-filter-clear">&#10005;</button>
+    </div>
+  </section>
+
+  <!-- ── Stories section ─────────────────────────────────────────────────── -->
+  <section class="stories-section">
+
+    <!-- sticky sub-header -->
+    <div class="stories-bar">
+      <div class="stories-bar-left">
+        <h2 class="stories-heading">Latest Stories</h2>
+        <span class="stories-count badge" id="stories-count">0</span>
+      </div>
+      <div class="stories-bar-right">
+        <div class="sentiment-filter" id="sentiment-filter">
+          <button class="sf-btn active" data-s="">All</button>
+          <button class="sf-btn" data-s="positive">Positive</button>
+          <button class="sf-btn" data-s="negative">Negative</button>
+          <button class="sf-btn" data-s="neutral">Neutral</button>
+        </div>
+        <select class="country-select" id="country-select">
+          <option value="">All Countries</option>
+        </select>
+      </div>
+
+      <!-- ── Advanced filters row ──────────────────────────────────────────── -->
+      <div class="filter-row" id="filter-row">
+        <span class="filter-row-label">Date:</span>
+        <div class="filter-presets">
+          <button class="fq-btn" data-days="0">Today</button>
+          <button class="fq-btn" data-days="7">7 days</button>
+          <button class="fq-btn" data-days="30">30 days</button>
+        </div>
+        <div class="date-range-wrap">
+          <label class="date-lbl" for="date-from">From</label>
+          <input type="date" class="date-input" id="date-from">
+          <label class="date-lbl" for="date-to">To</label>
+          <input type="date" class="date-input" id="date-to">
+        </div>
+        <select class="frame-select" id="frame-filter">
+          <option value="">All Frames</option>
+        </select>
+        <button class="sort-toggle-btn" id="sort-toggle">&#8595; Newest first</button>
+        <button class="adv-clear-btn" id="adv-filter-clear">&#10005; Clear</button>
+      </div>
+    </div>
+
+    <!-- grid -->
+    <div class="story-grid" id="story-grid">
+      <div class="skeleton-card"></div>
+      <div class="skeleton-card"></div>
+      <div class="skeleton-card"></div>
+      <div class="skeleton-card"></div>
+      <div class="skeleton-card"></div>
+      <div class="skeleton-card"></div>
+    </div>
+  </section>
+
+  <!-- ── Side panel overlay ───────────────────────────────────────────────── -->
+  <div class="panel-overlay" id="panel-overlay"></div>
+
+  <!-- ── Story detail side panel ──────────────────────────────────────────── -->
+  <div class="side-panel" id="side-panel">
+    <button class="panel-close-btn" id="panel-close">&#10005;</button>
+    <div class="side-panel-scroll">
+
+      <!-- Article banner image -->
+      <div class="panel-banner" id="panel-banner"></div>
+
+      <div class="panel-content">
+        <!-- Meta row: country chip, frame chip, source/date -->
+        <div class="panel-meta-row" id="panel-meta"></div>
+        <h2 class="panel-title" id="panel-title"></h2>
+
+        <!-- 1. Sentiment -->
+        <div class="panel-section">
+          <div class="panel-section-label">Sentiment</div>
+          <div id="panel-goldstein"></div>
+        </div>
+
+        <!-- 2. Tone Analysis -->
+        <div class="panel-section">
+          <div class="panel-section-label">Tone Analysis</div>
+          <div id="panel-tone"><div class="panel-loading">Loading&hellip;</div></div>
+        </div>
+
+        <!-- 3. Frame Analysis (all 15 frames scored) -->
+        <div class="panel-section">
+          <div class="panel-section-label">Frame Analysis</div>
+          <div id="panel-frames"><div class="panel-loading">Loading&hellip;</div></div>
+        </div>
+
+        <!-- 4. Explanation with per-frame colour highlights -->
+        <div class="panel-section">
+          <div class="panel-section-label">Frame Explanation</div>
+          <div id="panel-legend"></div>
+          <div id="panel-text"><div class="panel-loading">Analysing&hellip;</div></div>
+        </div>
+
+        <div class="panel-footer" id="panel-footer"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

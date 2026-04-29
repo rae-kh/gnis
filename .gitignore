@@ -1,0 +1,21 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+.env
+
+# Node
+node_modules/
+frontend/node_modules/
+
+# React build
+frontend/build/
+
+# Database / editor
+*.sqlite3
+.vscode/
+
+# Generated data files (rebuild locally)
+news-framing-project/articles.jsonl
+news-framing-project/graph_data.json
+news-framing-project/output/

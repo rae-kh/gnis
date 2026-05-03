@@ -159,11 +159,9 @@ function formatDate(str) {
   return new Date(str).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
-// Use scraped real title; fall back to cleaned GDELT title
 function displayTitle(a) {
   if (a.scraped_title && a.scraped_title.trim()) return a.scraped_title.trim();
-  const gdelt = (a.title || '').replace(/\s*\[.*?\]\s*$/, '').trim(); // strip "[Location]"
-  return gdelt || 'Untitled';
+  return (a.title || '').trim() || 'Untitled';
 }
 
 function escHtml(s) {
@@ -237,17 +235,17 @@ const bubbleLayer = new VectorLayer({
   }),
 });
 
+const TILE_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/">CARTO</a>';
+const TILE_DARK  = 'https://{a-d}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+const TILE_LIGHT = 'https://{a-d}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+
+const tileLayer = new TileLayer({
+  source: new XYZ({ url: TILE_DARK, attributions: TILE_ATTR }),
+});
+
 const map = new Map({
   target: 'map',
-  layers: [
-    new TileLayer({
-      source: new XYZ({
-        url: 'https://{a-d}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-        attributions: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/">CARTO</a>',
-      }),
-    }),
-    bubbleLayer,
-  ],
+  layers: [tileLayer, bubbleLayer],
   view: new View({ center: fromLonLat([20, 20]), zoom: 2.2 }),
 });
 
@@ -389,10 +387,12 @@ function renderCard(a) {
   const hasSent = sentNum != null;
   const fc = frameClass(a.dominant_frame);
   const fl = frameShort(a.dominant_frame);
-  const sentiment = a.sentiment_label || 'neutral';
+  // Prefer pre-computed label; fall back to avg_tone-derived label for GDELT articles
+  const sentiment = a.sentiment_label ||
+    (sentNum != null ? (sentNum >= 0.05 ? 'positive' : sentNum <= -0.05 ? 'negative' : 'neutral') : 'neutral');
   const mentions = a.num_mentions ? `${a.num_mentions} source${a.num_mentions > 1 ? 's' : ''}` : '';
   const gradient = frameGradient(a.dominant_frame);
-  const desc = escHtml((a.description || '').replace(/\|.*$/,'').trim()); // strip GDELT pipe metadata
+  const desc = escHtml((a.description || '').replace(/\|.*$/,'').trim());
 
   const card = document.createElement('div');
   card.className = 'story-card';
@@ -409,14 +409,7 @@ function renderCard(a) {
                referrerpolicy="no-referrer"
                data-direct="${escHtml(directImg)}"
                data-gradient="${gradient}"
-               onerror="
-                 var el=this;
-                 if(el.src.includes('/proxy/image')){
-                   el.src=el.dataset.direct;
-                 } else {
-                   el.parentElement.style.background=el.dataset.gradient;
-                   el.remove();
-                 }">`
+               onerror="this.parentElement.style.background=this.dataset.gradient;this.remove();">`
         : `<div class="card-image-pattern"></div>`}
       <div class="card-hover-overlay">
         <p class="card-hover-text">${desc || 'Click to read more.'}</p>
@@ -452,37 +445,94 @@ function renderCard(a) {
   return card;
 }
 
+// ── Pagination state ───────────────────────────────────────────────────────────
+const PAGE_SIZE = 48;
+let _offset    = 0;
+let _loading   = false;
+let _hasMore   = true;
+
+function _buildParams() {
+  const p = new URLSearchParams({ limit: PAGE_SIZE, offset: _offset });
+  if (activeTopic)     p.set('topic',     activeTopic);
+  if (activeSentiment) p.set('sentiment', activeSentiment);
+  if (activeCountry)   p.set('country',   activeCountry);
+  if (activeFrame)     p.set('frame',     activeFrame);
+  if (activeDateFrom)  p.set('date_from', activeDateFrom);
+  if (activeDateTo)    p.set('date_to',   activeDateTo);
+  if (activeSort !== 'desc') p.set('sort', activeSort);
+  return p;
+}
+
+function _updateCount() {
+  const label = _offset + (_hasMore ? '+' : '');
+  document.getElementById('stories-count').textContent = label;
+  document.getElementById('stat-count').textContent    = label;
+}
+
 // ── Load stories ───────────────────────────────────────────────────────────────
-async function loadStories() {
-  const grid = document.getElementById('story-grid');
-  grid.innerHTML = '';
-  for (let i = 0; i < 9; i++) {
-    const sk = document.createElement('div'); sk.className = 'skeleton-card'; grid.appendChild(sk);
+// reset=true  → filter/sort changed: clear grid, start from offset 0
+// reset=false → scroll reached sentinel: append next page
+async function loadStories(reset = true) {
+  if (_loading) return;
+  if (!reset && !_hasMore) return;
+
+  const grid    = document.getElementById('story-grid');
+  const spinner = document.getElementById('load-spinner');
+
+  if (reset) {
+    _offset  = 0;
+    _hasMore = true;
+    grid.innerHTML = '';
+    for (let i = 0; i < 9; i++) {
+      const sk = document.createElement('div');
+      sk.className = 'skeleton-card';
+      grid.appendChild(sk);
+    }
+    // Remove any previous "all loaded" banner
+    document.querySelectorAll('.load-end').forEach(el => el.remove());
+  } else {
+    spinner.classList.add('active');
   }
 
-  const params = new URLSearchParams({ limit: 120 });
-  if (activeTopic)     params.set('topic', activeTopic);
-  if (activeSentiment) params.set('sentiment', activeSentiment);
-  if (activeCountry)   params.set('country', activeCountry);
-  if (activeFrame)     params.set('frame', activeFrame);
-  if (activeDateFrom)  params.set('date_from', activeDateFrom);
-  if (activeDateTo)    params.set('date_to', activeDateTo);
-  if (activeSort !== 'desc') params.set('sort', activeSort);
+  _loading = true;
 
   try {
-    const articles = await fetch(`${API}/articles?${params}`).then(r => r.json());
-    document.getElementById('stories-count').textContent = articles.length;
-    document.getElementById('stat-count').textContent = articles.length;
-    grid.innerHTML = '';
-    if (!articles.length) {
+    const articles = await fetch(`${API}/articles?${_buildParams()}`).then(r => r.json());
+
+    if (reset) grid.innerHTML = '';
+    spinner.classList.remove('active');
+
+    if (!articles.length && reset) {
       grid.innerHTML = '<p class="empty-msg">No stories match these filters.</p>';
-      return;
+      _hasMore = false;
+    } else {
+      articles.forEach(a => grid.appendChild(renderCard(a)));
+      _offset  += articles.length;
+      _hasMore  = articles.length === PAGE_SIZE;
+      _updateCount();
+
+      if (!_hasMore && _offset > 0) {
+        const endEl = document.createElement('p');
+        endEl.className = 'load-end';
+        endEl.textContent = `All ${_offset} stories loaded`;
+        document.getElementById('load-sentinel').after(endEl);
+      }
     }
-    articles.forEach(a => grid.appendChild(renderCard(a)));
   } catch {
-    grid.innerHTML = '<p class="empty-msg">Could not reach API &mdash; is the server running?</p>';
+    spinner.classList.remove('active');
+    if (reset) {
+      grid.innerHTML = '<p class="empty-msg">Could not reach API &mdash; is the server running?</p>';
+    }
   }
+
+  _loading = false;
 }
+
+// ── Infinite scroll ────────────────────────────────────────────────────────────
+new IntersectionObserver(
+  entries => { if (entries[0].isIntersecting) loadStories(false); },
+  { rootMargin: '400px' }   // start fetching 400 px before the sentinel
+).observe(document.getElementById('load-sentinel'));
 
 // ── Story detail side panel ────────────────────────────────────────────────────
 const ALL_FRAMES = [
@@ -523,7 +573,7 @@ async function openPanel(a) {
     ? `<img src="${escHtml(proxyImg)}" alt=""
            data-direct="${escHtml(a.image_url)}"
            data-gradient="${frameGradient(a.dominant_frame)}"
-           onerror="var el=this;if(el.src.includes('/proxy/image')){el.src=el.dataset.direct;}else{el.parentElement.style.background=el.dataset.gradient;el.remove();}">`
+           onerror="this.parentElement.style.background=this.dataset.gradient;this.remove();">`
     : `<div class="panel-banner-gradient" style="background:${frameGradient(a.dominant_frame)}"></div>`;
 
   // Meta row
@@ -674,16 +724,25 @@ document.getElementById('country-select').addEventListener('change', e => {
 });
 
 // ── Date preset helper ─────────────────────────────────────────────────────────
+function localDateStr(d) {
+  // Returns YYYY-MM-DD in the browser's LOCAL timezone (not UTC),
+  // so "Today" means today for the user, not today in UTC.
+  const y   = d.getFullYear();
+  const m   = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function setDatePreset(days) {
   const now = new Date();
-  const to  = now.toISOString().slice(0, 10);
+  const to  = localDateStr(now);
   let from;
   if (days === 0) {
     from = to;
   } else {
     const d = new Date(now);
     d.setDate(d.getDate() - days);
-    from = d.toISOString().slice(0, 10);
+    from = localDateStr(d);
   }
   document.getElementById('date-from').value = from;
   document.getElementById('date-to').value   = to;
@@ -757,12 +816,15 @@ function applyTheme(t) {
   document.body.dataset.theme = t;
   themeIcon.textContent = t === 'dark' ? '☀' : '🌙';
   localStorage.setItem('gnis-theme', t);
+  tileLayer.setSource(new XYZ({ url: t === 'dark' ? TILE_DARK : TILE_LIGHT, attributions: TILE_ATTR }));
 }
 themeBtn.addEventListener('click', () => {
   applyTheme(document.body.dataset.theme === 'dark' ? 'light' : 'dark');
 });
 
 // ── Init ───────────────────────────────────────────────────────────────────────
+// Sync map tile to whatever theme was restored from localStorage on page load
+applyTheme(document.body.dataset.theme || 'dark');
 initFrameFilter();
 loadMap();
 loadCountryOptions();

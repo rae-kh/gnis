@@ -89,6 +89,16 @@ def create_table_if_missing(cursor):
     )
 
 
+def commit_batch(conn, cursor):
+    """Commit, then close and reopen connection to avoid timeout on long runs."""
+    conn.commit()
+    cursor.close()
+    conn.close()
+    new_conn = get_db_connection()
+    new_cursor = new_conn.cursor()
+    return new_conn, new_cursor
+
+
 conn = get_db_connection()
 cursor = conn.cursor()
 create_table_if_missing(cursor)
@@ -98,19 +108,29 @@ cursor.execute("SELECT id, title, description, content FROM articles ORDER BY id
 articles = cursor.fetchall()
 print(f"Running NER on {len(articles)} articles...")
 
+BATCH = 100
 for i, (article_id, title, desc, content) in enumerate(articles):
     text = f"{title or ''} {desc or ''} {content or ''}"
     entities = extract_entities(text)
 
-    cursor.execute("DELETE FROM article_entities WHERE article_id = %s", (article_id,))
-    for ent in entities:
-        cursor.execute(
-            "INSERT INTO article_entities (article_id, entity_text, entity_type) VALUES (%s, %s, %s)",
-            (article_id, ent["text"], ent["label"]),
-        )
+    try:
+        cursor.execute("DELETE FROM article_entities WHERE article_id = %s", (article_id,))
+        for ent in entities:
+            cursor.execute(
+                "INSERT INTO article_entities (article_id, entity_text, entity_type) VALUES (%s, %s, %s)",
+                (article_id, ent["text"], ent["label"]),
+            )
+    except psycopg2.OperationalError:
+        conn, cursor = commit_batch(conn, cursor)
+        cursor.execute("DELETE FROM article_entities WHERE article_id = %s", (article_id,))
+        for ent in entities:
+            cursor.execute(
+                "INSERT INTO article_entities (article_id, entity_text, entity_type) VALUES (%s, %s, %s)",
+                (article_id, ent["text"], ent["label"]),
+            )
 
-    if (i + 1) % 50 == 0:
-        conn.commit()
+    if (i + 1) % BATCH == 0:
+        conn, cursor = commit_batch(conn, cursor)
         print(f"  {i+1}/{len(articles)} processed")
 
 conn.commit()

@@ -19,6 +19,7 @@ import io
 import os
 import re
 import sys
+import urllib.parse
 import zipfile
 from datetime import datetime, timedelta
 
@@ -127,6 +128,25 @@ FIPS_TO_ISO = {
 }
 
 
+_TRACKING_PARAMS = {
+    'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
+    'utm_id', 'ref', 'fbclid', 'gclid', 'msclkid', 'twclid', 'mc_cid',
+    'mc_eid', 'source', 'referrer', '_ga', 'yclid',
+}
+
+
+def normalize_url(url: str) -> str:
+    """Strip tracking params and trailing slash so the same article isn't stored twice."""
+    try:
+        p = urllib.parse.urlparse(url.strip())
+        qs = {k: v for k, v in urllib.parse.parse_qs(p.query).items()
+              if k.lower() not in _TRACKING_PARAMS}
+        clean = p._replace(query=urllib.parse.urlencode(qs, doseq=True), fragment='')
+        return urllib.parse.urlunparse(clean).rstrip('/')
+    except Exception:
+        return url.strip()
+
+
 def get_db_connection():
     return psycopg2.connect(
         dbname=os.getenv("DB_NAME"),
@@ -158,6 +178,9 @@ def fips_to_iso(code):
     return FIPS_TO_ISO.get(code, code)
 
 
+GDELT_BASE = "http://data.gdeltproject.org/gdeltv2"
+
+
 def get_latest_gdelt_urls(n=4):
     """
     Return URLs for the N most recent GDELT 2.0 export files.
@@ -165,7 +188,7 @@ def get_latest_gdelt_urls(n=4):
     previous 15-minute-interval timestamps from the latest filename.
     """
     resp = requests.get(
-        "http://data.gdeltproject.org/gdeltv2/lastupdate.txt", timeout=30
+        f"{GDELT_BASE}/lastupdate.txt", timeout=30
     )
     resp.raise_for_status()
 
@@ -179,21 +202,48 @@ def get_latest_gdelt_urls(n=4):
     if not latest_url:
         return []
 
-    # Extract timestamp from URL (e.g. 20260429174500)
-    import re
-    from datetime import timedelta
     match = re.search(r"(\d{14})\.export", latest_url)
     if not match:
         return [latest_url]
 
     base_dt = datetime.strptime(match.group(1), "%Y%m%d%H%M%S")
-    base_path = latest_url.rsplit("/", 1)[0]
 
     urls = []
     for i in range(n):
         dt = base_dt - timedelta(minutes=15 * i)
         ts = dt.strftime("%Y%m%d%H%M%S")
-        urls.append(f"{base_path}/{ts}.export.CSV.zip")
+        urls.append(f"{GDELT_BASE}/{ts}.export.CSV.zip")
+    return urls
+
+
+def get_historical_gdelt_urls(n_days, per_day=1):
+    """
+    Return URLs for past n_days days.  For each day, per_day evenly-spaced
+    15-minute-slot timestamps are chosen (morning / noon / evening etc.).
+    GDELT archives every 15 minutes starting at 000000; slots must align to
+    the nearest 15-minute boundary (minutes 00, 15, 30, 45).
+    """
+    # Slot offsets spread across the day for the requested per_day count
+    if per_day == 1:
+        hours = [12]
+    elif per_day == 2:
+        hours = [6, 18]
+    elif per_day == 3:
+        hours = [6, 12, 18]
+    elif per_day == 4:
+        hours = [3, 9, 15, 21]
+    else:
+        step = 24 // per_day
+        hours = [step * i for i in range(per_day)]
+
+    today = datetime.utcnow().date()
+    urls = []
+    for day_offset in range(1, n_days + 1):
+        day = today - timedelta(days=day_offset)
+        for h in hours:
+            dt = datetime(day.year, day.month, day.day, h, 0, 0)
+            ts = dt.strftime("%Y%m%d%H%M%S")
+            urls.append(f"{GDELT_BASE}/{ts}.export.CSV.zip")
     return urls
 
 
@@ -215,14 +265,25 @@ def download_and_parse(url):
                 if len(raw) < len(GDELT_COLS):
                     continue
                 row = dict(zip(GDELT_COLS, raw))
-                # Keep only root events with a source URL and at least 2 mentions
+
+                # Root events only
                 if row.get("IsRootEvent") != "1":
                     continue
+                # Must have a source URL
                 if not row.get("SOURCEURL", "").strip():
                     continue
+                # Must have enough coverage
                 mentions = safe_int(row.get("NumMentions")) or 0
-                if mentions < 2:
+                if mentions < 3:
                     continue
+                # Must have Actor1Name AND a valid QuadClass — otherwise
+                # build_title() would produce "GDELT Event XXXXXXXX" which
+                # is meaningless to display.
+                if not (row.get("Actor1Name") or "").strip():
+                    continue
+                if row.get("QuadClass", "").strip() not in QUAD_LABELS:
+                    continue
+
                 rows.append(row)
 
     # Sort by NumMentions descending — most significant events first
@@ -257,7 +318,7 @@ def save_events(rows, filename):
     saved = 0
 
     for row in rows:
-        url = row.get("SOURCEURL", "").strip()
+        url = normalize_url(row.get("SOURCEURL", ""))
         if not url:
             continue
 
@@ -366,13 +427,25 @@ def save_events(rows, filename):
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
-print(f"Fetching {N_FILES} GDELT files (~{N_FILES * 15} minutes of global news)...")
-urls = get_latest_gdelt_urls(N_FILES)
+if N_DAYS > 0:
+    print(f"Fetching historical GDELT data: {N_DAYS} days back, {PER_DAY} file(s)/day "
+          f"({N_DAYS * PER_DAY} total files)...")
+    urls = get_historical_gdelt_urls(N_DAYS, PER_DAY)
+else:
+    print(f"Fetching {N_FILES} latest GDELT files (~{N_FILES * 15} minutes of global news)...")
+    urls = get_latest_gdelt_urls(N_FILES)
 
 total = 0
+failed = 0
 for url in urls:
     filename = url.split("/")[-1].replace(".export.CSV.zip", "")
-    rows = download_and_parse(url)
-    total += save_events(rows, filename)
+    try:
+        rows = download_and_parse(url)
+        total += save_events(rows, filename)
+    except Exception as e:
+        print(f"  Skipping {filename}: {e}")
+        failed += 1
+        continue
 
-print(f"\nDone - {total} new GDELT events stored.")
+print(f"\nDone — {total} new GDELT events stored."
+      + (f" ({failed} files skipped)" if failed else ""))

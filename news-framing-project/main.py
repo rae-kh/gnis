@@ -1,3 +1,4 @@
+import functools
 import ipaddress
 import json
 import os
@@ -38,7 +39,13 @@ def get_db_connection():
 # ── Articles ──────────────────────────────────────────────────────────────────
 
 _BOT_FILTER = """(
-    (a.scraped_title IS NULL OR (
+    -- Must have a real title
+    a.title IS NOT NULL
+    AND a.title != ''
+    AND a.title != '[Removed]'
+
+    -- Block bot-challenge scraped titles
+    AND (a.scraped_title IS NULL OR (
         a.scraped_title NOT ILIKE '%%just a moment%%'
         AND a.scraped_title NOT ILIKE '%%access denied%%'
         AND a.scraped_title NOT ILIKE '%%403 forbidden%%'
@@ -46,7 +53,9 @@ _BOT_FILTER = """(
         AND a.scraped_title NOT ILIKE '%%are you a human%%'
         AND a.scraped_title NOT ILIKE '%%checking your browser%%'
     ))
-    AND (a.content IS NULL OR content = '' OR (
+
+    -- Block bot-challenge content
+    AND (a.content IS NULL OR a.content = '' OR (
         a.content NOT ILIKE '%%just a moment%%'
         AND a.content NOT ILIKE '%%checking your browser%%'
         AND a.content NOT ILIKE '%%you%%ve been blocked%%'
@@ -57,6 +66,36 @@ _BOT_FILTER = """(
         AND a.content NOT ILIKE '%%ddos protection%%'
         AND a.content NOT ILIKE '%%robot check%%'
     ))
+
+    -- Block GDELT ghost events (no actor = fallback "GDELT Event XXXXX" title)
+    -- Non-GDELT sources (Guardian, NewsAPI) legitimately have no actor name.
+    AND (
+        a.source_name != 'GDELT'
+        OR (a.actor1_name IS NOT NULL AND a.actor1_name != '')
+    )
+    AND a.title NOT LIKE 'GDELT Event %%'
+
+    -- Hide GDELT articles where scraping failed — synthetic event titles are not useful
+    AND (a.source_name != 'GDELT' OR a.scraped_title IS NOT NULL)
+
+    -- Block known paywall domains (NewsAPI leaks teasers from these)
+    AND a.url NOT ILIKE '%%wsj.com%%'
+    AND a.url NOT ILIKE '%%nytimes.com%%'
+    AND a.url NOT ILIKE '%%ft.com%%'
+    AND a.url NOT ILIKE '%%washingtonpost.com%%'
+    AND a.url NOT ILIKE '%%bloomberg.com%%'
+    AND a.url NOT ILIKE '%%economist.com%%'
+    AND a.url NOT ILIKE '%%thetimes.co.uk%%'
+    AND a.url NOT ILIKE '%%telegraph.co.uk%%'
+    AND a.url NOT ILIKE '%%foreignpolicy.com%%'
+    AND a.url NOT ILIKE '%%hbr.org%%'
+
+    -- Block paywall teasers: non-GDELT articles with a very short description
+    -- are almost always snippet-only placeholders rather than real content.
+    AND (
+        a.source_name = 'GDELT'
+        OR LENGTH(COALESCE(a.description, '')) >= 80
+    )
 )"""
 
 
@@ -69,7 +108,8 @@ def get_articles(
     date_from: str = None,
     date_to: str = None,
     sort: str = "desc",
-    limit: int = 100,
+    limit: int = 48,
+    offset: int = 0,
 ):
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -95,41 +135,66 @@ def get_articles(
         filters.append("DATE(a.published_at) <= %s")
         params.append(date_to)
 
+    dir_ = 'ASC' if sort == 'asc' else 'DESC'
     cursor.execute(
         f"""
-        SELECT
-            a.id, a.title, a.source_name, a.published_at,
-            a.query_used, a.country, a.description,
-            af.frame_label,
-            at.sentiment_label, at.intensity_label,
-            a.goldstein_scale, a.num_mentions, a.quad_class,
-            a.actor1_name, a.actor2_name, a.url, a.avg_tone,
-            a.image_url, a.scraped_title
-        FROM articles a
-        LEFT JOIN article_frames af ON a.id = af.article_id AND af.is_dominant = true
-        LEFT JOIN article_tone   at ON a.id = at.article_id
-        WHERE {' AND '.join(filters)}
-        ORDER BY a.published_at {('ASC' if sort == 'asc' else 'DESC')}
-        LIMIT %s
+        SELECT id, title, source_name, published_at,
+               query_used, country, description,
+               frame_label, sentiment_label, intensity_label,
+               goldstein_scale, num_mentions, quad_class,
+               actor1_name, actor2_name, url, avg_tone,
+               image_url, scraped_title
+        FROM (
+            SELECT
+                a.id, a.title, a.source_name, a.published_at,
+                a.query_used, a.country, a.description,
+                af.frame_label,
+                at.sentiment_label, at.intensity_label,
+                a.goldstein_scale, a.num_mentions, a.quad_class,
+                a.actor1_name, a.actor2_name, a.url, a.avg_tone,
+                a.image_url, a.scraped_title,
+                ROW_NUMBER() OVER (
+                    PARTITION BY COALESCE(a.scraped_title, a.url)
+                    ORDER BY a.num_mentions DESC NULLS LAST, a.id ASC
+                ) AS _rn
+            FROM articles a
+            LEFT JOIN LATERAL (
+                SELECT frame_label FROM article_frames
+                WHERE article_id = a.id AND is_dominant = true
+                ORDER BY score DESC LIMIT 1
+            ) af ON true
+            LEFT JOIN article_tone at ON a.id = at.article_id
+            WHERE {' AND '.join(filters)}
+        ) _deduped
+        WHERE _rn = 1
+        ORDER BY published_at {dir_} NULLS LAST, id {dir_}
+        LIMIT %s OFFSET %s
         """,
-        params + [limit],
+        params + [limit, offset],
     )
     rows = cursor.fetchall()
     cursor.close()
     conn.close()
-    return [
-        {
+
+    result = []
+    for r in rows:
+        image_url = r[17]
+        # Null out image URLs that would be blocked by the proxy (private/reserved
+        # IP). The card shows a gradient background instead — no row is skipped so
+        # the offset stays exact across pages and duplicates cannot occur.
+        if image_url and not _safe_image_url(image_url):
+            image_url = None
+        result.append({
             "id": r[0], "title": r[1], "source_name": r[2],
             "published_at": str(r[3]), "topic": r[4], "country": r[5],
             "description": r[6], "dominant_frame": r[7],
             "sentiment_label": r[8], "intensity_label": r[9],
             "goldstein_scale": r[10], "num_mentions": r[11],
             "quad_class": r[12], "actor1": r[13], "actor2": r[14],
-            "url": r[15], "avg_tone": r[16], "image_url": r[17],
+            "url": r[15], "avg_tone": r[16], "image_url": image_url,
             "scraped_title": r[18],
-        }
-        for r in rows
-    ]
+        })
+    return result
 
 
 @app.get("/articles/{article_id}/frames")
@@ -155,11 +220,32 @@ def get_article_tone(article_id: int):
         (article_id,),
     )
     row = cursor.fetchone()
+    if row:
+        cursor.close()
+        conn.close()
+        return {"sentiment_score": row[0], "sentiment_label": row[1], "intensity_score": row[2], "intensity_label": row[3]}
+    # No pre-computed tone — fall back to GDELT avg_tone (already scaled ~-100..+100, normalise to -1..+1)
+    cursor.execute("SELECT avg_tone, title, description, content FROM articles WHERE id = %s", (article_id,))
+    art = cursor.fetchone()
     cursor.close()
     conn.close()
-    if not row:
-        return {"sentiment_score": 0, "sentiment_label": "neutral", "intensity_score": 0, "intensity_label": "calm"}
-    return {"sentiment_score": row[0], "sentiment_label": row[1], "intensity_score": row[2], "intensity_label": row[3]}
+    if art:
+        avg_tone = art[0]
+        if avg_tone is not None:
+            score = round(max(-1.0, min(1.0, float(avg_tone) / 10)), 3)
+            label = "positive" if score >= 0.05 else "negative" if score <= -0.05 else "neutral"
+            return {"sentiment_score": score, "sentiment_label": label, "intensity_score": 0, "intensity_label": "calm"}
+        # No avg_tone either — run VADER in real-time on whatever text exists
+        text = " ".join(filter(None, [art[1], art[2], art[3]])).strip()
+        if text:
+            from nltk.sentiment.vader import SentimentIntensityAnalyzer
+            import nltk
+            nltk.download("vader_lexicon", quiet=True)
+            sia = SentimentIntensityAnalyzer()
+            compound = round(sia.polarity_scores(text)["compound"], 3)
+            label = "positive" if compound >= 0.05 else "negative" if compound <= -0.05 else "neutral"
+            return {"sentiment_score": compound, "sentiment_label": label, "intensity_score": 0, "intensity_label": "calm"}
+    return {"sentiment_score": 0, "sentiment_label": "neutral", "intensity_score": 0, "intensity_label": "calm"}
 
 
 @app.get("/articles/{article_id}/content")
@@ -718,13 +804,26 @@ _PROXY_HEADERS = {
 }
 
 
+@functools.lru_cache(maxsize=2048)
+def _safe_hostname(hostname: str) -> bool:
+    """DNS + SSRF check, cached per hostname so repeated lookups are free."""
+    try:
+        ip = ipaddress.ip_address(socket.gethostbyname(hostname))
+        return not (ip.is_private or ip.is_loopback or ip.is_reserved)
+    except socket.gaierror:
+        # Transient DNS failure — let the actual fetch attempt handle it
+        # (it will 502 if the domain is truly unreachable, not 400)
+        return True
+    except Exception:
+        return False
+
+
 def _safe_image_url(url: str) -> bool:
     try:
         parsed = urllib.parse.urlparse(url)
         if parsed.scheme not in ("http", "https"):
             return False
-        ip = ipaddress.ip_address(socket.gethostbyname(parsed.hostname))
-        return not (ip.is_private or ip.is_loopback or ip.is_reserved)
+        return _safe_hostname(parsed.hostname)
     except Exception:
         return False
 
@@ -784,16 +883,28 @@ def get_map_data():
     cursor.execute(
         """
         SELECT
-            a.country,
-            af.frame_label,
-            at.sentiment_label,
-            at.intensity_label,
+            country,
+            frame_label,
+            sentiment_label,
+            intensity_label,
             COUNT(*) AS article_count
-        FROM articles a
-        LEFT JOIN article_frames af ON a.id = af.article_id AND af.is_dominant = true
-        LEFT JOIN article_tone   at ON a.id = at.article_id
-        WHERE a.country NOT IN ('Unknown') AND a.country IS NOT NULL
-        GROUP BY a.country, af.frame_label, at.sentiment_label, at.intensity_label
+        FROM (
+            SELECT DISTINCT ON (COALESCE(a.scraped_title, a.url))
+                a.country,
+                af.frame_label,
+                at.sentiment_label,
+                at.intensity_label
+            FROM articles a
+            LEFT JOIN LATERAL (
+                SELECT frame_label FROM article_frames
+                WHERE article_id = a.id AND is_dominant = true
+                ORDER BY score DESC LIMIT 1
+            ) af ON true
+            LEFT JOIN article_tone at ON a.id = at.article_id
+            WHERE a.country NOT IN ('Unknown') AND a.country IS NOT NULL
+            ORDER BY COALESCE(a.scraped_title, a.url), a.num_mentions DESC NULLS LAST
+        ) _deduped
+        GROUP BY country, frame_label, sentiment_label, intensity_label
         ORDER BY article_count DESC
         """
     )

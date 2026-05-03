@@ -6,7 +6,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-GUARDIAN_KEY = os.getenv("GUARDIAN_API_KEY")
+_raw_key = os.getenv("GUARDIAN_API_KEY", "")
+GUARDIAN_KEY = _raw_key if (_raw_key and not _raw_key.startswith("your-")) else "test"
 
 
 def get_db_connection():
@@ -26,7 +27,7 @@ def fetch_guardian_articles(query, pages=3):
         params = {
             "q": query,
             "api-key": GUARDIAN_KEY,
-            "show-fields": "bodyText,trailText,byline",
+            "show-fields": "bodyText,trailText,byline,thumbnail",
             "page-size": 50,
             "page": page,
             "order-by": "newest",
@@ -56,9 +57,10 @@ def save_guardian_articles(articles, query):
             cursor.execute(
                 """
                 INSERT INTO articles
-                    (title, description, content, source_name, author, url, published_at, query_used)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (url) DO NOTHING
+                    (title, description, content, source_name, author, url, published_at, image_url, query_used)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (url) DO UPDATE SET
+                    image_url = COALESCE(articles.image_url, EXCLUDED.image_url)
                 """,
                 (
                     a.get("webTitle"),
@@ -68,6 +70,7 @@ def save_guardian_articles(articles, query):
                     fields.get("byline"),
                     a.get("webUrl"),
                     a.get("webPublicationDate"),
+                    fields.get("thumbnail"),
                     query,
                 ),
             )

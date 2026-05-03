@@ -10,8 +10,16 @@ Usage:
     python enrich_images.py --content-only  # only scrape missing content
 """
 
-import os, sys, time, re
-import psycopg2, requests
+import ipaddress
+import os
+import re
+import socket
+import sys
+import time
+import urllib.parse
+
+import psycopg2
+import requests
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
@@ -52,6 +60,20 @@ BOILERPLATE = re.compile(
     r"terms of (use|service)|privacy policy|read more|loading\.\.\.)",
     re.I,
 )
+
+
+def _proxy_safe(url: str) -> bool:
+    """Return False if the URL would be rejected by the image proxy (SSRF check)."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        ip = ipaddress.ip_address(socket.gethostbyname(parsed.hostname))
+        return not (ip.is_private or ip.is_loopback or ip.is_reserved)
+    except socket.gaierror:
+        return True  # DNS temporarily unavailable — allow
+    except Exception:
+        return False
 
 
 def get_db():
@@ -169,13 +191,18 @@ def main():
     conn = get_db()
     cur  = conn.cursor()
 
+    # "needs content" = null/empty OR a short API stub OR NewsAPI truncation marker
+    NEEDS_CONTENT = (
+        "(content IS NULL OR content = '' OR LENGTH(content) < 300 OR content LIKE '%[+%')"
+    )
+
     if CONTENT_ONLY:
-        where = "url IS NOT NULL AND (content IS NULL OR content = '')"
+        where = f"url IS NOT NULL AND {NEEDS_CONTENT}"
     elif RETITLE:
         where = "url IS NOT NULL"
     else:
-        where = ("url IS NOT NULL AND "
-                 "(image_url IS NULL OR scraped_title IS NULL OR content IS NULL OR content = '')")
+        where = (f"url IS NOT NULL AND "
+                 f"(image_url IS NULL OR scraped_title IS NULL OR {NEEDS_CONTENT})")
 
     q = f"SELECT id, url FROM articles WHERE {where} ORDER BY num_mentions DESC NULLS LAST"
     if LIMIT:
@@ -189,6 +216,10 @@ def main():
     found_img, found_title, found_body = 0, 0, 0
     for i, (art_id, url) in enumerate(rows):
         image, title, body = scrape_page(url)
+
+        # Discard image URLs that the proxy would reject (private/reserved IP)
+        if image and not _proxy_safe(image):
+            image = None
 
         updates, params = [], []
         if image:

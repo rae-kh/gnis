@@ -53,11 +53,11 @@ def analyze_tone(text):
     text_lower = text.lower()
     intensity_count = sum(text_lower.count(kw) for kw in INTENSITY_KEYWORDS)
     word_count = max(len(text.split()), 1)
-    intensity_score = round(min(intensity_count / word_count * 100, 1.0), 3)
+    intensity_score = round(min(intensity_count / word_count, 1.0), 3)
 
-    if intensity_score > 0.05:
+    if intensity_score > 0.005:
         intensity_label = "sensational"
-    elif intensity_score > 0.02:
+    elif intensity_score > 0.002:
         intensity_label = "moderate"
     else:
         intensity_label = "calm"

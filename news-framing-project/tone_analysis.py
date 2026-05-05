@@ -52,12 +52,11 @@ def analyze_tone(text):
 
     text_lower = text.lower()
     intensity_count = sum(text_lower.count(kw) for kw in INTENSITY_KEYWORDS)
-    word_count = max(len(text.split()), 1)
-    intensity_score = round(min(intensity_count / word_count, 1.0), 3)
+    intensity_score = round(min(intensity_count / 15.0, 1.0), 3)
 
-    if intensity_score > 0.005:
-        intensity_label = "sensational"
-    elif intensity_score > 0.002:
+    if intensity_count >= 8:
+        intensity_label = "intense"
+    elif intensity_count >= 3:
         intensity_label = "moderate"
     else:
         intensity_label = "calm"
@@ -86,20 +85,42 @@ def save_tone(article_id, sentiment_score, sentiment_label, intensity_score, int
     conn.close()
 
 
+def soft_norm(t):
+    """Map avg_tone smoothly to (-1, 1) without hard-clamping.
+    avg_tone ±10 → ±0.5, ±20 → ±0.67, ±30 → ±0.75 — never exactly ±1."""
+    if t is None:
+        return None
+    t = float(t)
+    return round(t / (abs(t) + 10), 3)
+
+
 conn = get_db_connection()
 cursor = conn.cursor()
-cursor.execute("SELECT id, title, description, content FROM articles")
+cursor.execute("SELECT id, title, description, content, source_name, avg_tone FROM articles")
 articles = cursor.fetchall()
 cursor.close()
 conn.close()
 
-print(f"Analyzing tone for {len(articles)} articles (VADER)...")
+print(f"Analyzing tone for {len(articles)} articles...")
 
-for i, (article_id, title, description, content) in enumerate(articles):
-    text = f"{title} {description or ''} {content or ''}"
-    sentiment_score, sentiment_label, intensity_score, intensity_label = analyze_tone(text)
-    save_tone(article_id, sentiment_score, sentiment_label, intensity_score, intensity_label)
-    print(f"{i+1}/{len(articles)} | {title[:45]}")
-    print(f"         Sentiment: {sentiment_label} ({sentiment_score}) | Intensity: {intensity_label} ({intensity_score})")
+errors = 0
+for i, (article_id, title, description, content, source_name, avg_tone) in enumerate(articles):
+    try:
+        if source_name == 'GDELT' and avg_tone is not None:
+            score = soft_norm(avg_tone)
+            label = "positive" if score >= 0.05 else "negative" if score <= -0.05 else "neutral"
+            intensity = abs(score)
+            intens_lbl = "intense" if intensity > 0.5 else "moderate" if intensity > 0.2 else "calm"
+            sentiment_score, sentiment_label, intensity_score, intensity_label = score, label, intensity, intens_lbl
+        else:
+            text = f"{title or ''} {description or ''} {content or ''}".strip()
+            sentiment_score, sentiment_label, intensity_score, intensity_label = analyze_tone(text)
 
-print("\nDone! Tone analysis complete.")
+        save_tone(article_id, sentiment_score, sentiment_label, intensity_score, intensity_label)
+        print(f"{i+1}/{len(articles)} | {title[:45]}")
+        print(f"         Sentiment: {sentiment_label} ({sentiment_score}) | Intensity: {intensity_label} ({intensity_score})")
+    except Exception as e:
+        errors += 1
+        print(f"{i+1}/{len(articles)} | ERROR on article {article_id}: {e}")
+
+print(f"\nDone! Tone analysis complete. Errors: {errors}")

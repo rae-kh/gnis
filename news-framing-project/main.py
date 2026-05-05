@@ -143,7 +143,7 @@ def get_articles(
                frame_label, sentiment_label, intensity_label,
                goldstein_scale, num_mentions, quad_class,
                actor1_name, actor2_name, url, avg_tone,
-               image_url, scraped_title
+               image_url, scraped_title, sentiment_score
         FROM (
             SELECT
                 a.id, a.title, a.source_name, a.published_at,
@@ -152,7 +152,7 @@ def get_articles(
                 at.sentiment_label, at.intensity_label,
                 a.goldstein_scale, a.num_mentions, a.quad_class,
                 a.actor1_name, a.actor2_name, a.url, a.avg_tone,
-                a.image_url, a.scraped_title,
+                a.image_url, a.scraped_title, at.sentiment_score,
                 ROW_NUMBER() OVER (
                     PARTITION BY COALESCE(a.scraped_title, a.url)
                     ORDER BY a.num_mentions DESC NULLS LAST, a.id ASC
@@ -192,7 +192,7 @@ def get_articles(
             "goldstein_scale": r[10], "num_mentions": r[11],
             "quad_class": r[12], "actor1": r[13], "actor2": r[14],
             "url": r[15], "avg_tone": r[16], "image_url": image_url,
-            "scraped_title": r[18],
+            "scraped_title": r[18], "sentiment_score": r[19],
         })
     return result
 
@@ -232,7 +232,8 @@ def get_article_tone(article_id: int):
     if art:
         avg_tone = art[0]
         if avg_tone is not None:
-            score = round(max(-1.0, min(1.0, float(avg_tone) / 10)), 3)
+            t = float(avg_tone)
+            score = round(t / (abs(t) + 10), 3)
             label = "positive" if score >= 0.05 else "negative" if score <= -0.05 else "neutral"
             return {"sentiment_score": score, "sentiment_label": label, "intensity_score": 0, "intensity_label": "calm"}
         # No avg_tone either — run VADER in real-time on whatever text exists

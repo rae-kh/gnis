@@ -381,8 +381,10 @@ async function loadCountryOptions() {
 
 // ── Render story card (newspaper style) ───────────────────────────────────────
 function renderCard(a) {
-  const rawTone = a.avg_tone != null ? parseFloat(a.avg_tone) : null;
-  const sentNum = rawTone != null ? Math.max(-1, Math.min(1, rawTone / 10)) : null;
+  // Use pre-computed VADER score first; fall back to GDELT avg_tone for events without it
+  const sentNum = a.sentiment_score != null
+    ? parseFloat(a.sentiment_score)
+    : (a.avg_tone != null ? (t => t / (Math.abs(t) + 10))(parseFloat(a.avg_tone)) : null);
   const sentPct = sentNum != null ? sentimentPct(sentNum) : 50;
   const hasSent = sentNum != null;
   const fc = frameClass(a.dominant_frame);
@@ -560,9 +562,10 @@ function renderSentMeter(score, label) {
 }
 
 async function openPanel(a) {
-  const rawTone  = a.avg_tone != null ? parseFloat(a.avg_tone) : null;
-  const sent0    = rawTone != null ? Math.max(-1, Math.min(1, rawTone / 10)) : 0;
-  const sentLbl0 = sent0 > 0.1 ? 'positive' : sent0 < -0.1 ? 'negative' : 'neutral';
+  const sent0 = a.sentiment_score != null
+    ? parseFloat(a.sentiment_score)
+    : (a.avg_tone != null ? (t => t / (Math.abs(t) + 10))(parseFloat(a.avg_tone)) : 0);
+  const sentLbl0 = sent0 > 0.05 ? 'positive' : sent0 < -0.05 ? 'negative' : 'neutral';
   const fc = frameClass(a.dominant_frame);
   const fl = frameShort(a.dominant_frame);
   const sentiment = a.sentiment_label || 'neutral';

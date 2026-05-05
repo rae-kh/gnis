@@ -389,16 +389,17 @@ def save_events(rows, filename):
 
             # Tone — derived from AvgTone (GDELT already computed this)
             if avg_tone is not None:
-                # GDELT AvgTone range is roughly -100 to +100; normalize to -1..+1
-                normalized = max(-1.0, min(1.0, avg_tone / 10.0))
+                # Soft normalisation: t / (|t| + 10)  →  never hard-clips to exactly ±1
+                # avg_tone ±10 → ±0.5,  ±20 → ±0.67,  ±30 → ±0.75
+                normalized = round(avg_tone / (abs(avg_tone) + 10), 3)
                 sentiment_label = (
-                    "positive" if normalized > 0.1
-                    else "negative" if normalized < -0.1
+                    "positive" if normalized > 0.05
+                    else "negative" if normalized < -0.05
                     else "neutral"
                 )
                 intensity = abs(normalized)
                 intensity_label = (
-                    "sensational" if intensity > 0.5
+                    "intense" if intensity > 0.5
                     else "moderate" if intensity > 0.2
                     else "calm"
                 )
